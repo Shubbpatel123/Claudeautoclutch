@@ -18,7 +18,7 @@ jobs:
           python3 -c "import json;p='src/main/resources/fabric.mod.json';d=json.load(open(p));d['entrypoints']={'client':['com.example.autoclutch.AutoClutch']};json.dump(d,open(p,'w'))"
           chmod +x gradlew
           ./gradlew build
-          mkdir ../../out && cp build/libs/*.jar ../../out/
+          mkdir $GITHUB_WORKSPACE/out && cp build/libs/*.jar $GITHUB_WORKSPACE/out/
       - uses: actions/upload-artifact@v4
         with:
           name: AutoClutch
