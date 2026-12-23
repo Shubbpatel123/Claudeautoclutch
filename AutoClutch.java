@@ -10,6 +10,8 @@ import org.lwjgl.glfw.GLFW;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
@@ -23,16 +25,22 @@ public class AutoClutch implements ClientModInitializer {
     private static final double PLACE_HEIGHT = 2.8; // feet-to-ground distance within reach
 
     private KeyMapping toggleKey;
-    private boolean enabled = true;
+    private boolean enabled = true; // water clutch
+    private KeyMapping boatKey;
+    private boolean boatEnabled = true;
     private boolean placed = false;
+    private int boatTicks = 0; // ticks left to try getting into the boat
     private int ticksSincePlace = 0;
     private int oldSlot = 0;
 
     @Override
     public void onInitializeClient() {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-                "Toggle Auto Clutch", InputConstants.Type.KEYSYM,
+                "Toggle Water Clutch", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_K, KeyMapping.Category.MISC));
+        boatKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Toggle Boat Clutch", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_B, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -40,13 +48,39 @@ public class AutoClutch implements ClientModInitializer {
         LocalPlayer player = client.player;
         if (player == null || client.level == null || client.gameMode == null) {
             placed = false;
+            boatTicks = 0;
             return;
         }
 
         while (toggleKey.consumeClick()) {
             enabled = !enabled;
             player.displayClientMessage(
-                    Component.literal("Auto Clutch: " + (enabled ? "ON" : "OFF")), true);
+                    Component.literal("Water Clutch: " + (enabled ? "ON" : "OFF")), true);
+        }
+
+        while (boatKey.consumeClick()) {
+            boatEnabled = !boatEnabled;
+            player.displayClientMessage(
+                    Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
+        }
+
+        // Boat placed: get in as soon as it appears
+        if (boatTicks > 0) {
+            boatTicks--;
+            if (!player.isPassenger()) {
+                for (Entity boat : client.level.getEntitiesOfClass(Entity.class,
+                        player.getBoundingBox().inflate(1.0, 3.0, 1.0),
+                        e -> e.getType().getDescriptionId().contains("boat")
+                                || e.getType().getDescriptionId().contains("raft"))) {
+                    client.gameMode.interact(player, boat, InteractionHand.MAIN_HAND);
+                    break;
+                }
+            }
+            if (player.isPassenger() || boatTicks == 0) {
+                player.getInventory().setSelectedSlot(oldSlot);
+                boatTicks = 0;
+            }
+            return;
         }
 
         // After landing: pick the water back up and return to the old slot
@@ -65,13 +99,16 @@ public class AutoClutch implements ClientModInitializer {
             return;
         }
 
-        if (!enabled || player.onGround() || player.isInWater() || player.isFallFlying()
-                || player.getAbilities().flying || player.fallDistance < MIN_FALL
-                || client.level.dimension() == Level.NETHER) {
+        if (player.onGround() || player.isInWater() || player.isFallFlying()
+                || player.getAbilities().flying || player.isPassenger()
+                || player.fallDistance < MIN_FALL) {
             return;
         }
 
-        int slot = findInHotbar(player, Items.WATER_BUCKET);
+        int slot = !enabled || client.level.dimension() == Level.NETHER
+                ? -1 : findInHotbar(player, Items.WATER_BUCKET);
+        boolean useBoat = slot == -1 && boatEnabled;
+        if (useBoat) slot = findBoat(player);
         if (slot == -1) return;
 
         Vec3 feet = player.position();
@@ -86,8 +123,19 @@ public class AutoClutch implements ClientModInitializer {
         player.getInventory().setSelectedSlot(slot);
         player.setXRot(90f); // look straight down
         client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-        placed = true;
-        ticksSincePlace = 0;
+        if (useBoat) {
+            boatTicks = 10;
+        } else {
+            placed = true;
+            ticksSincePlace = 0;
+        }
+    }
+
+    private int findBoat(LocalPlayer player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).getItem() instanceof BoatItem) return i;
+        }
+        return -1;
     }
 
     private int findInHotbar(LocalPlayer player, Item item) {
