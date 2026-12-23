@@ -24,18 +24,22 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class AutoClutch implements ClientModInitializer {
-    private static final double MIN_FALL = 3.5;   // shorter falls do no damage
-    private static final double PLACE_HEIGHT = 2.8; // feet-to-ground distance within reach
+
+    private static final double MIN_FALL = 3.5;
+    private static final double PLACE_HEIGHT = 2.8;
+    private static final int BOAT_MOUNT_TICKS = 40;
+    private static final double BOAT_INTERACT_DISTANCE_SQUARED = 16.0;
 
     private KeyMapping toggleKey;
-    private boolean enabled = true; // water clutch
+    private boolean enabled = true;
     private KeyMapping boatKey;
     private boolean boatEnabled = true;
     private KeyMapping bridgeKey;
     private boolean bridgeEnabled = false;
-    private int floorY = 0; // height of the bridge
+    private int floorY = 0;
+
     private boolean placed = false;
-    private int boatTicks = 0; // ticks left to try getting into the boat
+    private int boatTicks = 0;
     private int ticksSincePlace = 0;
     private int oldSlot = 0;
 
@@ -44,17 +48,21 @@ public class AutoClutch implements ClientModInitializer {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Toggle Water Clutch", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_K, KeyMapping.Category.MISC));
+
         boatKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Toggle Boat Clutch", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_B, KeyMapping.Category.MISC));
+
         bridgeKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Toggle Fruit Bridge", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_G, KeyMapping.Category.MISC));
+
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
     private void tick(Minecraft client) {
         LocalPlayer player = client.player;
+
         if (player == null || client.level == null || client.gameMode == null) {
             placed = false;
             boatTicks = 0;
@@ -79,30 +87,52 @@ public class AutoClutch implements ClientModInitializer {
             player.displayClientMessage(
                     Component.literal("Fruit Bridge: " + (bridgeEnabled ? "ON" : "OFF")), true);
         }
+
         if (bridgeEnabled) bridge(client, player);
 
-        // Boat placed: get in as soon as it appears
+        // Retry mounting after the boat is placed. Do not stop merely because
+        // the boat has not entered interaction range on the first few ticks.
         if (boatTicks > 0) {
-            boatTicks--;
             if (!player.isPassenger()) {
-                for (Entity boat : client.level.getEntitiesOfClass(Entity.class,
-                        player.getBoundingBox().inflate(1.0, 3.0, 1.0),
+                Entity closestBoat = null;
+                double closestDistance = Double.MAX_VALUE;
+
+                for (Entity entity : client.level.getEntitiesOfClass(
+                        Entity.class,
+                        player.getBoundingBox().inflate(4.0, 4.0, 4.0),
                         e -> e.getType().getDescriptionId().contains("boat")
                                 || e.getType().getDescriptionId().contains("raft"))) {
-                    client.gameMode.interact(player, boat, InteractionHand.MAIN_HAND);
-                    break;
+
+                    double distance = player.distanceToSqr(entity);
+                    if (distance < closestDistance) {
+                        closestDistance = distance;
+                        closestBoat = entity;
+                    }
+                }
+
+                // Interact only when close enough; retry on following ticks.
+                if (closestBoat != null
+                        && closestDistance <= BOAT_INTERACT_DISTANCE_SQUARED) {
+                    client.gameMode.interact(player, closestBoat, InteractionHand.MAIN_HAND);
                 }
             }
-            if (player.isPassenger() || boatTicks == 0) {
+
+            if (player.isPassenger()) {
                 player.getInventory().setSelectedSlot(oldSlot);
                 boatTicks = 0;
+            } else {
+                boatTicks--;
+                if (boatTicks == 0) {
+                    player.getInventory().setSelectedSlot(oldSlot);
+                }
             }
             return;
         }
 
-        // After landing: pick the water back up and return to the old slot
+        // After landing: pick the water back up and return to the old slot.
         if (placed) {
             ticksSincePlace++;
+
             if (player.isInWater() || player.onGround()) {
                 if (player.getMainHandItem().is(Items.BUCKET)) {
                     player.setXRot(90f);
@@ -124,6 +154,7 @@ public class AutoClutch implements ClientModInitializer {
 
         int slot = !enabled || client.level.dimension() == Level.NETHER
                 ? -1 : findInHotbar(player, Items.WATER_BUCKET);
+
         boolean useBoat = slot == -1 && boatEnabled;
         if (useBoat) slot = findBoat(player);
         if (slot == -1) return;
@@ -134,40 +165,46 @@ public class AutoClutch implements ClientModInitializer {
                 ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, player));
 
         if (hit.getType() != HitResult.Type.BLOCK) return;
-        if (!client.level.getFluidState(hit.getBlockPos()).isEmpty()) return; // already water or lava
+        if (!client.level.getFluidState(hit.getBlockPos()).isEmpty()) return;
 
         oldSlot = player.getInventory().getSelectedSlot();
         player.getInventory().setSelectedSlot(slot);
-        player.setXRot(90f); // look straight down
+        player.setXRot(90f);
         client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+
         if (useBoat) {
-            boatTicks = 10;
+            boatTicks = BOAT_MOUNT_TICKS;
         } else {
             placed = true;
             ticksSincePlace = 0;
         }
     }
 
-    // While you hold back, places blocks under you at the bridge height
+    // While you hold back, places blocks under you at the bridge height.
     private void bridge(Minecraft client, LocalPlayer player) {
         if (player.onGround()) {
             floorY = BlockPos.containing(player.getX(), player.getY() - 0.5, player.getZ()).getY();
         }
+
         if (!client.options.keyDown.isDown()
                 || !(player.getMainHandItem().getItem() instanceof BlockItem)) return;
 
         Vec3 move = player.getDeltaMovement();
+
         for (int ahead = 0; ahead <= 2; ahead++) {
             BlockPos target = BlockPos.containing(
                     player.getX() + move.x * ahead, floorY, player.getZ() + move.z * ahead);
+
             if (!client.level.getBlockState(target).canBeReplaced()) continue;
 
             for (Direction side : Direction.Plane.HORIZONTAL) {
                 BlockPos support = target.relative(side);
                 if (client.level.getBlockState(support).canBeReplaced()) continue;
+
                 Direction face = side.getOpposite();
                 Vec3 point = Vec3.atCenterOf(support).add(
                         face.getStepX() * 0.5, 0, face.getStepZ() * 0.5);
+
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
                         new BlockHitResult(point, face, support, false));
                 return;
