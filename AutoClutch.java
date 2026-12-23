@@ -2,6 +2,11 @@ package com.example.autoclutch;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
@@ -17,12 +22,17 @@ public class AutoClutch implements ClientModInitializer {
     private static final double MIN_FALL = 3.5;   // shorter falls do no damage
     private static final double PLACE_HEIGHT = 2.8; // feet-to-ground distance within reach
 
+    private KeyMapping toggleKey;
+    private boolean enabled = true;
     private boolean placed = false;
     private int ticksSincePlace = 0;
     private int oldSlot = 0;
 
     @Override
     public void onInitializeClient() {
+        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Toggle Auto Clutch", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_K, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -31,6 +41,12 @@ public class AutoClutch implements ClientModInitializer {
         if (player == null || client.level == null || client.gameMode == null) {
             placed = false;
             return;
+        }
+
+        while (toggleKey.consumeClick()) {
+            enabled = !enabled;
+            player.displayClientMessage(
+                    Component.literal("Auto Clutch: " + (enabled ? "ON" : "OFF")), true);
         }
 
         // After landing: pick the water back up and return to the old slot
@@ -49,7 +65,7 @@ public class AutoClutch implements ClientModInitializer {
             return;
         }
 
-        if (player.onGround() || player.isInWater() || player.isFallFlying()
+        if (!enabled || player.onGround() || player.isInWater() || player.isFallFlying()
                 || player.getAbilities().flying || player.fallDistance < MIN_FALL
                 || client.level.dimension() == Level.NETHER) {
             return;
