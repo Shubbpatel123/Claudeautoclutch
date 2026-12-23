@@ -9,7 +9,10 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.BoatItem;
 import net.minecraft.world.item.Item;
@@ -28,6 +31,9 @@ public class AutoClutch implements ClientModInitializer {
     private boolean enabled = true; // water clutch
     private KeyMapping boatKey;
     private boolean boatEnabled = true;
+    private KeyMapping bridgeKey;
+    private boolean bridgeEnabled = false;
+    private int floorY = 0; // height of the bridge
     private boolean placed = false;
     private int boatTicks = 0; // ticks left to try getting into the boat
     private int ticksSincePlace = 0;
@@ -41,6 +47,9 @@ public class AutoClutch implements ClientModInitializer {
         boatKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Toggle Boat Clutch", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_B, KeyMapping.Category.MISC));
+        bridgeKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Toggle Fruit Bridge", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_G, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -63,6 +72,14 @@ public class AutoClutch implements ClientModInitializer {
             player.displayClientMessage(
                     Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
         }
+
+        while (bridgeKey.consumeClick()) {
+            bridgeEnabled = !bridgeEnabled;
+            floorY = BlockPos.containing(player.getX(), player.getY() - 0.5, player.getZ()).getY();
+            player.displayClientMessage(
+                    Component.literal("Fruit Bridge: " + (bridgeEnabled ? "ON" : "OFF")), true);
+        }
+        if (bridgeEnabled) bridge(client, player);
 
         // Boat placed: get in as soon as it appears
         if (boatTicks > 0) {
@@ -128,6 +145,33 @@ public class AutoClutch implements ClientModInitializer {
         } else {
             placed = true;
             ticksSincePlace = 0;
+        }
+    }
+
+    // While you hold back, places blocks under you at the bridge height
+    private void bridge(Minecraft client, LocalPlayer player) {
+        if (player.onGround()) {
+            floorY = BlockPos.containing(player.getX(), player.getY() - 0.5, player.getZ()).getY();
+        }
+        if (!client.options.keyDown.isDown()
+                || !(player.getMainHandItem().getItem() instanceof BlockItem)) return;
+
+        Vec3 move = player.getDeltaMovement();
+        for (int ahead = 0; ahead <= 2; ahead++) {
+            BlockPos target = BlockPos.containing(
+                    player.getX() + move.x * ahead, floorY, player.getZ() + move.z * ahead);
+            if (!client.level.getBlockState(target).canBeReplaced()) continue;
+
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                BlockPos support = target.relative(side);
+                if (client.level.getBlockState(support).canBeReplaced()) continue;
+                Direction face = side.getOpposite();
+                Vec3 point = Vec3.atCenterOf(support).add(
+                        face.getStepX() * 0.5, 0, face.getStepZ() * 0.5);
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND,
+                        new BlockHitResult(point, face, support, false));
+                return;
+            }
         }
     }
 
