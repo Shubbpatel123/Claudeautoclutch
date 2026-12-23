@@ -40,6 +40,7 @@ public class AutoClutch implements ClientModInitializer {
 
     private boolean placed = false;
     private int boatTicks = 0;
+    private int boatMountDelay = 0;
     private int ticksSincePlace = 0;
     private int oldSlot = 0;
 
@@ -90,41 +91,48 @@ public class AutoClutch implements ClientModInitializer {
 
         if (bridgeEnabled) bridge(client, player);
 
-        // Retry mounting after the boat is placed. Do not stop merely because
-        // the boat has not entered interaction range on the first few ticks.
+        // Mount the newly placed boat using an empty hand. A boat item in the
+        // active hand can interfere with the entity interaction on some clients.
         if (boatTicks > 0) {
-            if (!player.isPassenger()) {
-                Entity closestBoat = null;
-                double closestDistance = Double.MAX_VALUE;
-
-                for (Entity entity : client.level.getEntitiesOfClass(
-                        Entity.class,
-                        player.getBoundingBox().inflate(4.0, 4.0, 4.0),
-                        e -> e.getType().getDescriptionId().contains("boat")
-                                || e.getType().getDescriptionId().contains("raft"))) {
-
-                    double distance = player.distanceToSqr(entity);
-                    if (distance < closestDistance) {
-                        closestDistance = distance;
-                        closestBoat = entity;
-                    }
-                }
-
-                // Interact only when close enough; retry on following ticks.
-                if (closestBoat != null
-                        && closestDistance <= BOAT_INTERACT_DISTANCE_SQUARED) {
-                    client.gameMode.interact(player, closestBoat, InteractionHand.MAIN_HAND);
-                }
-            }
-
             if (player.isPassenger()) {
                 player.getInventory().setSelectedSlot(oldSlot);
                 boatTicks = 0;
-            } else {
-                boatTicks--;
-                if (boatTicks == 0) {
-                    player.getInventory().setSelectedSlot(oldSlot);
+                boatMountDelay = 0;
+                return;
+            }
+
+            if (boatMountDelay > 0) {
+                boatMountDelay--;
+                return;
+            }
+
+            Entity closestBoat = null;
+            double closestDistance = Double.MAX_VALUE;
+
+            for (Entity entity : client.level.getEntitiesOfClass(
+                    Entity.class,
+                    player.getBoundingBox().inflate(5.0, 5.0, 5.0),
+                    e -> e.getType().getDescriptionId().contains("boat")
+                            || e.getType().getDescriptionId().contains("raft"))) {
+
+                double distance = player.distanceToSqr(entity);
+                if (distance < closestDistance) {
+                    closestDistance = distance;
+                    closestBoat = entity;
                 }
+            }
+
+            if (closestBoat != null && closestDistance <= 9.0) {
+                // Use the interaction packet while holding a non-boat item or
+                // an empty slot, then check riding state on the next tick.
+                client.gameMode.interact(player, closestBoat, InteractionHand.MAIN_HAND);
+                boatMountDelay = 1;
+            }
+
+            boatTicks--;
+            if (boatTicks == 0) {
+                player.getInventory().setSelectedSlot(oldSlot);
+                boatMountDelay = 0;
             }
             return;
         }
@@ -173,6 +181,14 @@ public class AutoClutch implements ClientModInitializer {
         client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
 
         if (useBoat) {
+            // Switch away from the boat item before interacting with the boat.
+            // Prefer an empty hotbar slot; otherwise use any non-boat slot.
+            int handSlot = findEmptyHotbarSlot(player);
+            if (handSlot == -1) handSlot = findNonBoatHotbarSlot(player);
+            if (handSlot != -1) {
+                player.getInventory().setSelectedSlot(handSlot);
+            }
+            boatMountDelay = 1;
             boatTicks = BOAT_MOUNT_TICKS;
         } else {
             placed = true;
@@ -210,6 +226,20 @@ public class AutoClutch implements ClientModInitializer {
                 return;
             }
         }
+    }
+
+    private int findEmptyHotbarSlot(LocalPlayer player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).isEmpty()) return i;
+        }
+        return -1;
+    }
+
+    private int findNonBoatHotbarSlot(LocalPlayer player) {
+        for (int i = 0; i < 9; i++) {
+            if (!(player.getInventory().getItem(i).getItem() instanceof BoatItem)) return i;
+        }
+        return -1;
     }
 
     private int findBoat(LocalPlayer player) {
