@@ -35,6 +35,7 @@ public class AutoClutch implements ClientModInitializer {
     private static final int PEARL_DELAY = 1; // ticks between pearl and wind charge
     private KeyMapping pearlKey;
     private KeyMapping lungeKey;
+    private KeyMapping quickPearlKey;
     private int pearlTicks = 0;
     private int pearlReturnSlot = 0;
     private int lungeReturnSlot = -1;
@@ -59,6 +60,9 @@ public class AutoClutch implements ClientModInitializer {
         lungeKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Lunge Swap", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_R, KeyMapping.Category.MISC));
+        quickPearlKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Quick Pearl", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_GRAVE_ACCENT, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -192,6 +196,15 @@ public class AutoClutch implements ClientModInitializer {
             player.getInventory().setSelectedSlot(pearl);
             client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
             pearlTicks = PEARL_DELAY;
+            return true;
+        }
+        while (quickPearlKey.consumeClick()) {
+            int pearl = findInHotbar(player, Items.ENDER_PEARL);
+            if (pearl == -1) continue;
+            int previous = player.getInventory().getSelectedSlot();
+            player.getInventory().setSelectedSlot(pearl);
+            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+            player.getInventory().setSelectedSlot(previous);
             return true;
         }
         while (lungeKey.consumeClick()) {
