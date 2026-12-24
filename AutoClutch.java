@@ -12,7 +12,10 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.BoatItem;
-import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
@@ -66,6 +69,12 @@ public class AutoClutch implements ClientModInitializer {
                     Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
         }
 
+        // Crafting table open: make a boat if you don't have one
+        if (boatEnabled && player.containerMenu instanceof CraftingMenu menu) {
+            craftBoat(client, player, menu);
+            return;
+        }
+
         // Boat placed: right-click it until seated
         if (boatTicks > 0) {
             boatTicks--;
@@ -75,11 +84,12 @@ public class AutoClutch implements ClientModInitializer {
                         e -> e.getType().getDescriptionId().contains("boat")
                                 || e.getType().getDescriptionId().contains("raft"))) {
                     boatSeen = true;
-                    EntityHitResult target = new EntityHitResult(boat, boat.position());
-                    if (!client.gameMode.interactAt(player, boat, target,
-                            InteractionHand.MAIN_HAND).consumesAction()) {
-                        client.gameMode.interact(player, boat, InteractionHand.MAIN_HAND);
-                    }
+                    // Look at the boat, then press the use button like a player
+                    Vec3 aim = boat.getBoundingBox().getCenter().subtract(player.getEyePosition());
+                    player.setYRot((float) Math.toDegrees(Math.atan2(-aim.x, aim.z)));
+                    player.setXRot((float) -Math.toDegrees(
+                            Math.atan2(aim.y, Math.hypot(aim.x, aim.z))));
+                    KeyMapping.click(InputConstants.getKey(client.options.keyUse.saveString()));
                     break;
                 }
             }
@@ -142,6 +152,35 @@ public class AutoClutch implements ClientModInitializer {
             placed = true;
             ticksSincePlace = 0;
         }
+    }
+
+    private void craftBoat(Minecraft client, LocalPlayer player, CraftingMenu menu) {
+        if (menu.getSlot(0).getItem().getItem() instanceof BoatItem) {
+            click(client, player, menu, 0, 0, ClickType.QUICK_MOVE); // take the boat
+            return;
+        }
+        for (int i = 0; i < 36; i++) {
+            if (player.getInventory().getItem(i).getItem() instanceof BoatItem) return;
+        }
+        if (!menu.getCarried().isEmpty()) return;
+        for (int i = 1; i <= 9; i++) {
+            if (!menu.getSlot(i).getItem().isEmpty()) return;
+        }
+        for (int from = 10; from <= 45; from++) {
+            ItemStack stack = menu.getSlot(from).getItem();
+            if (!stack.is(ItemTags.PLANKS) || stack.getCount() < 5) continue;
+            click(client, player, menu, from, 0, ClickType.PICKUP);
+            for (int grid : new int[] {4, 6, 7, 8, 9}) {
+                click(client, player, menu, grid, 1, ClickType.PICKUP); // place one plank
+            }
+            click(client, player, menu, from, 0, ClickType.PICKUP); // put the rest back
+            return;
+        }
+    }
+
+    private void click(Minecraft client, LocalPlayer player, CraftingMenu menu,
+            int slot, int button, ClickType type) {
+        client.gameMode.handleInventoryMouseClick(menu.containerId, slot, button, type, player);
     }
 
     private int findBoat(LocalPlayer player) {
