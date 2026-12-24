@@ -9,7 +9,11 @@ import org.lwjgl.glfw.GLFW;
 import net.minecraft.network.chat.Component;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.BoatItem;
 import net.minecraft.tags.ItemTags;
@@ -36,6 +40,13 @@ public class AutoClutch implements ClientModInitializer {
     private KeyMapping pearlKey;
     private KeyMapping lungeKey;
     private KeyMapping quickPearlKey;
+    private KeyMapping anchorKey;
+    private KeyMapping crystalKey;
+    private int anchorStep = 0;
+    private int crystalStep = 0;
+    private int comboSlot = 0;       // slot to return to
+    private BlockHitResult comboHit; // block you were looking at
+    private BlockPos comboPos;       // where the anchor or obsidian is
     private int pearlTicks = 0;
     private int pearlReturnSlot = 0;
     private int lungeReturnSlot = -1;
@@ -63,6 +74,12 @@ public class AutoClutch implements ClientModInitializer {
         quickPearlKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Quick Pearl", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_GRAVE_ACCENT, KeyMapping.Category.MISC));
+        anchorKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Safe Anchor", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_X, KeyMapping.Category.MISC));
+        crystalKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Hit Crystal", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_J, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -84,6 +101,7 @@ public class AutoClutch implements ClientModInitializer {
             player.displayClientMessage(Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
         }
 
+        if (explosives(client, player)) return;
         if (combos(client, player)) return;
 
         // Crafting table open: make a boat if you don't have one
@@ -241,6 +259,101 @@ public class AutoClutch implements ClientModInitializer {
             }
         }
         return look;
+    }
+
+    private boolean explosives(Minecraft client, LocalPlayer player) {
+        if (anchorStep > 0) {
+            anchor(client, player);
+            return true;
+        }
+        if (crystalStep > 0) {
+            crystal(client, player);
+            return true;
+        }
+        boolean wantAnchor = anchorKey.consumeClick();
+        boolean wantCrystal = crystalKey.consumeClick();
+        if (!(wantAnchor || wantCrystal)
+                || !(client.hitResult instanceof BlockHitResult hit)
+                || hit.getType() != HitResult.Type.BLOCK) return false;
+
+        comboHit = hit;
+        comboSlot = player.getInventory().getSelectedSlot();
+        if (wantAnchor) {
+            // Anchors only explode outside the Nether
+            if (client.level.dimension() == Level.NETHER
+                    || findInHotbar(player, Items.RESPAWN_ANCHOR) == -1
+                    || findInHotbar(player, Items.GLOWSTONE) == -1) return false;
+            comboPos = hit.getBlockPos().relative(hit.getDirection());
+            anchorStep = 1;
+        } else {
+            if (findInHotbar(player, Items.END_CRYSTAL) == -1) return false;
+            boolean ready = client.level.getBlockState(hit.getBlockPos()).is(Blocks.OBSIDIAN)
+                    || client.level.getBlockState(hit.getBlockPos()).is(Blocks.BEDROCK);
+            if (!ready && findInHotbar(player, Items.OBSIDIAN) == -1) return false;
+            comboPos = ready ? hit.getBlockPos() : hit.getBlockPos().relative(hit.getDirection());
+            crystalStep = ready ? 2 : 1;
+        }
+        return true;
+    }
+
+    // Place anchor, charge it, put glowstone in front of you, then set it off
+    private void anchor(Minecraft client, LocalPlayer player) {
+        Vec3 toPlayer = player.position().subtract(Vec3.atCenterOf(comboPos));
+        BlockPos shield = comboPos.relative(
+                Direction.getApproximateNearest(toPlayer.x, 0, toPlayer.z));
+        if (anchorStep == 1) {
+            use(client, player, Items.RESPAWN_ANCHOR, comboHit);
+        } else if (anchorStep == 2) {
+            use(client, player, Items.GLOWSTONE, faceOf(comboPos, Direction.UP));
+        } else if (anchorStep == 3) {
+            use(client, player, Items.GLOWSTONE, faceOf(shield.below(), Direction.UP));
+        } else {
+            // Only set it off if the shield is really there
+            if (client.level.getBlockState(shield).is(Blocks.GLOWSTONE)) {
+                use(client, player, Items.RESPAWN_ANCHOR, faceOf(comboPos, Direction.UP));
+            }
+            player.getInventory().setSelectedSlot(comboSlot);
+            anchorStep = 0;
+            return;
+        }
+        anchorStep++;
+    }
+
+    // Place obsidian, place a crystal on it, then hit the crystal
+    private void crystal(Minecraft client, LocalPlayer player) {
+        if (crystalStep == 1) {
+            use(client, player, Items.OBSIDIAN, comboHit);
+            crystalStep = 2;
+        } else if (crystalStep == 2) {
+            use(client, player, Items.END_CRYSTAL, faceOf(comboPos, Direction.UP));
+            crystalStep = 3;
+        } else {
+            for (Entity found : client.level.getEntitiesOfClass(Entity.class,
+                    new net.minecraft.world.phys.AABB(comboPos.above()),
+                    e -> e.getType() == EntityType.END_CRYSTAL)) {
+                client.gameMode.attack(player, found);
+                player.swing(InteractionHand.MAIN_HAND);
+                crystalStep = 12;
+                break;
+            }
+            if (++crystalStep > 12) {
+                player.getInventory().setSelectedSlot(comboSlot);
+                crystalStep = 0;
+            }
+        }
+    }
+
+    private BlockHitResult faceOf(BlockPos pos, Direction face) {
+        Vec3 point = Vec3.atCenterOf(pos).add(
+                face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+        return new BlockHitResult(point, face, pos, false);
+    }
+
+    private void use(Minecraft client, LocalPlayer player, Item item, BlockHitResult hit) {
+        int slot = findInHotbar(player, item);
+        if (slot == -1) return;
+        player.getInventory().setSelectedSlot(slot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
     }
 
     private void craftBoat(Minecraft client, LocalPlayer player, CraftingMenu menu) {
