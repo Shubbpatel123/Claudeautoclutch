@@ -5,8 +5,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
-import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
@@ -16,6 +16,7 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
@@ -31,6 +32,12 @@ public class AutoClutch implements ClientModInitializer {
     private KeyMapping toggleKey;
     private boolean enabled = true; // water clutch
     private boolean placed = false;
+    private static final int PEARL_DELAY = 1; // ticks between pearl and wind charge
+    private KeyMapping pearlKey;
+    private KeyMapping lungeKey;
+    private int pearlTicks = 0;
+    private int pearlReturnSlot = 0;
+    private int lungeReturnSlot = -1;
     private KeyMapping boatKey;
     private boolean boatEnabled = true;
     private int boatTicks = 0;
@@ -46,6 +53,12 @@ public class AutoClutch implements ClientModInitializer {
         boatKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Toggle Boat Clutch", InputConstants.Type.KEYSYM,
                 GLFW.GLFW_KEY_B, KeyMapping.Category.MISC));
+        pearlKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Pearl Catch", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_C, KeyMapping.Category.MISC));
+        lungeKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Lunge Swap", InputConstants.Type.KEYSYM,
+                GLFW.GLFW_KEY_R, KeyMapping.Category.MISC));
         ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
@@ -59,15 +72,15 @@ public class AutoClutch implements ClientModInitializer {
 
         while (toggleKey.consumeClick()) {
             enabled = !enabled;
-            player.displayClientMessage(
-                    Component.literal("Water Clutch: " + (enabled ? "ON" : "OFF")), true);
+            player.displayClientMessage(Component.literal("Water Clutch: " + (enabled ? "ON" : "OFF")), true);
         }
 
         while (boatKey.consumeClick()) {
             boatEnabled = !boatEnabled;
-            player.displayClientMessage(
-                    Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
+            player.displayClientMessage(Component.literal("Boat Clutch: " + (boatEnabled ? "ON" : "OFF")), true);
         }
+
+        if (combos(client, player)) return;
 
         // Crafting table open: make a boat if you don't have one
         if (boatEnabled && player.containerMenu instanceof CraftingMenu menu) {
@@ -152,6 +165,47 @@ public class AutoClutch implements ClientModInitializer {
             placed = true;
             ticksSincePlace = 0;
         }
+    }
+
+    // Returns true while a pearl catch or lunge swap is running
+    private boolean combos(Minecraft client, LocalPlayer player) {
+        if (lungeReturnSlot != -1) {
+            player.getInventory().setSelectedSlot(lungeReturnSlot);
+            lungeReturnSlot = -1;
+            return true;
+        }
+        if (pearlTicks > 0) {
+            if (--pearlTicks == 0) {
+                int wind = findInHotbar(player, Items.WIND_CHARGE);
+                if (wind != -1) {
+                    player.getInventory().setSelectedSlot(wind);
+                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                }
+                player.getInventory().setSelectedSlot(pearlReturnSlot);
+            }
+            return true;
+        }
+        while (pearlKey.consumeClick()) {
+            int pearl = findInHotbar(player, Items.ENDER_PEARL);
+            if (pearl == -1 || findInHotbar(player, Items.WIND_CHARGE) == -1) continue;
+            pearlReturnSlot = player.getInventory().getSelectedSlot();
+            player.getInventory().setSelectedSlot(pearl);
+            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+            pearlTicks = PEARL_DELAY;
+            return true;
+        }
+        while (lungeKey.consumeClick()) {
+            for (int i = 0; i < 9; i++) {
+                ItemStack stack = player.getInventory().getItem(i);
+                if (stack.getEnchantments().keySet().stream()
+                        .noneMatch(e -> e.is(Enchantments.LUNGE))) continue;
+                lungeReturnSlot = player.getInventory().getSelectedSlot();
+                player.getInventory().setSelectedSlot(i);
+                KeyMapping.click(InputConstants.getKey(client.options.keyAttack.saveString()));
+                return true;
+            }
+        }
+        return false;
     }
 
     private void craftBoat(Minecraft client, LocalPlayer player, CraftingMenu menu) {
