@@ -183,7 +183,10 @@ public class AutoClutch implements ClientModInitializer {
                 int wind = findInHotbar(player, Items.WIND_CHARGE);
                 if (wind != -1) {
                     player.getInventory().setSelectedSlot(wind);
+                    float look = player.getXRot();
+                    player.setXRot(catchPitch(look)); // aim where the pearl will drop to
                     client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                    player.setXRot(look);
                 }
                 player.getInventory().setSelectedSlot(pearlReturnSlot);
             }
@@ -219,6 +222,25 @@ public class AutoClutch implements ClientModInitializer {
             }
         }
         return false;
+    }
+
+    // Simulates the pearl's path and returns the pitch that lets a wind charge meet it
+    private float catchPitch(float look) {
+        double angle = Math.toRadians(-look);
+        double vx = 1.5 * Math.cos(angle);
+        double vy = 1.5 * Math.sin(angle);
+        double x = 0;
+        double y = 0;
+        for (int tick = 1; tick <= 40; tick++) {
+            vx *= 0.99;                  // pearl drag
+            vy = (vy - 0.03) * 0.99;     // pearl gravity and drag
+            x += vx;
+            y += vy;
+            if (tick > PEARL_DELAY && Math.hypot(x, y) <= 1.5 * (tick - PEARL_DELAY)) {
+                return (float) -Math.toDegrees(Math.atan2(y, x));
+            }
+        }
+        return look;
     }
 
     private void craftBoat(Minecraft client, LocalPlayer player, CraftingMenu menu) {
